@@ -38,7 +38,7 @@ class Program
             Console.WriteLine("WS73E count: " + devices.Length);
             string folder = AppDomain.CurrentDomain.BaseDirectory;
             if (!File.Exists(Path.Combine(folder, "ws73.bin")))
-                folder = Path.GetFullPath(Path.Combine(folder, "..", "firmware", "ws73e"));
+                folder = Path.GetFullPath(Path.Combine(folder, "..", "..", "firmware", "ws73e"));
             if (action == "stress" || action == "coex" || action == "pair" || action == "sle" || action == "ble")
             {
                 if (devices.Length < 2) throw new IOException("Two WS73E dongles required");
@@ -80,19 +80,33 @@ class Program
             }
             if (action != "list" && action != "probe" && action != "boot")
                 throw new ArgumentException("ws73e.exe list|boot|probe|pair|sle|ble|coex|stress [--ble-first] [server client]");
+            bool failed = false;
             for (int i = 0; i < devices.Length; i++)
             {
-                using (var d = action == "list" ? new Dongle(devices[i]) : Dongle.Open(devices[i], folder))
+                try
                 {
-                    Console.WriteLine("#{0}: {1}", i, d.Bootloader ? "ROM" : "runtime");
-                    if (action == "probe")
+                    using (var d = action == "list" ? new Dongle(devices[i]) : Dongle.Open(devices[i], folder))
                     {
-                        Probe(d, true);
-                        Probe(d, false);
+                        Console.WriteLine("#{0}: {1}", i, d.Bootloader ? "ROM" : "runtime");
+                        if (action == "probe")
+                        {
+                            d.Start();
+                            if (d.FirmwareRecovered)
+                                Console.WriteLine("WS73E firmware restarted and verified on the same USB instance");
+                            else if (d.ConfigurationRetries > 0)
+                                Console.WriteLine("BSLE configuration acknowledged on retry");
+                            Probe(d, true);
+                            Probe(d, false);
+                        }
                     }
                 }
+                catch (Exception ex)
+                {
+                    failed = true;
+                    Console.Error.WriteLine("#{0} {1} failed: {2}", i, action, ex.Message);
+                }
             }
-            return devices.Length == 0 ? 1 : 0;
+            return failed || devices.Length == 0 ? 1 : 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
     }

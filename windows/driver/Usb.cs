@@ -54,16 +54,23 @@ namespace WS73E
 
         SafeFileHandle file;
         IntPtr usb;
+        readonly string devicePath;
         public bool Bootloader { get; private set; }
         public static string[] Paths()
         {
             Guid guid = new Guid("a5dcbf10-6530-11d2-901f-00c04fb951ed");
-            int size;
-            int status = CM_Get_Device_Interface_List_SizeW(out size, ref guid, null, 0);
-            if (status != 0) throw new IOException("USB list size: " + status);
-            var data = new char[size];
-            status = CM_Get_Device_Interface_ListW(ref guid, null, data, size, 0);
-            if (status != 0) throw new IOException("USB list: " + status);
+            char[] data;
+            for (int attempt = 0; ; attempt++)
+            {
+                int size;
+                int status = CM_Get_Device_Interface_List_SizeW(out size, ref guid, null, 0);
+                if (status != 0) throw new IOException("USB list size: " + status);
+                data = new char[size];
+                status = CM_Get_Device_Interface_ListW(ref guid, null, data, size, 0);
+                if (status == 0) break;
+                // CR_BUFFER_SMALL: a USB interface arrived between the two calls.
+                if (status != 0x1a || attempt >= 4) throw new IOException("USB list: " + status);
+            }
             var paths = new List<string>();
             foreach (var path in new string(data).Split('\0'))
                 if (path.StartsWith(@"\\?\usb#vid_ffff&pid_3733#", StringComparison.OrdinalIgnoreCase))
@@ -82,6 +89,12 @@ namespace WS73E
         }
 
         public Dongle(string path)
+        {
+            devicePath = path;
+            Connect(path);
+        }
+
+        void Connect(string path)
         {
             if (Array.IndexOf(Paths(), path) < 0) throw new IOException("WS73E unavailable");
             file = CreateFile(path, 0xc0000000, 0, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero);
@@ -131,6 +144,12 @@ namespace WS73E
             int count = ReadInto(ep, data);
             Array.Resize(ref data, count);
             return data;
+        }
+
+        public void SetReadTimeout(int milliseconds)
+        {
+            if (milliseconds <= 0) throw new ArgumentOutOfRangeException("milliseconds");
+            Check(WinUsb_SetPipePolicy(usb, 0x81, 3, 4, ref milliseconds), "USB timeout");
         }
 
         int ReadInto(byte ep, byte[] data)

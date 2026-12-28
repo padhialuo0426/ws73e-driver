@@ -6,7 +6,7 @@ using System.Security.Cryptography;
 
 namespace WS73E
 {
-    // Small unencrypted, unfragmented SSAP and ATT exchanges, matching test/ on Linux.
+    // Small unencrypted, unfragmented SSAP and ATT exchanges, matching linux/tests/.
     internal sealed partial class PairTest
     {
         readonly Dongle radio;

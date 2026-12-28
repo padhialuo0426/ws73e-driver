@@ -24,3 +24,4 @@ modules.order
 /aipro-5.10.0+/
 /rpi4b-6.18.50/
 /test/legacy-local/
+/linux/tests/legacy-local/

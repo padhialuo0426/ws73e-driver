@@ -55,27 +55,43 @@ namespace WS73E
             }
         }
 
-        void Boot(string folder)
+        // USB E SDK 1.10.113 with the receive-request lifecycle fix.
+        public const string FirmwareSha256 = "843464db4e438606f3a9ad263021a66ab53eeb14381b093d9126a59105d6bc95";
+
+        internal static byte[][] FirmwareImages(string folder)
         {
-            var main = Image(folder, "ws73.bin", "7fe985457cffab011c49ecef2d5e973c63b5d0bde29eaeeeec54fb5be3e4a633", 0x30000);
+            var main = Image(folder, "ws73.bin", FirmwareSha256, 0x30000);
             var wifi = Image(folder, "wifi_cali.bin", "c22a77c7323bea46ed8e6c10f105a3a4f3168a40888b3361324aeee3fcab73b4", 32768);
             var btc = Image(folder, "btc_cali.bin", "93a2d1a944a762c47ac11932f3dc32dc3cf77959cc5e0e2038cc97b027e8cb0c", 32768);
+            return new byte[][] { main, wifi, btc };
+        }
+
+        // QUIT disconnects this handle. The installer may have to bind the new
+        // runtime revision before it can be opened, so let it handle reconnect.
+        public void StartFirmware(string folder)
+        {
+            if (!Bootloader) throw new InvalidOperationException("WS73E is already in runtime");
+            byte[][] images = FirmwareImages(folder);
             for (int i = 0; i < Registers.GetLength(0); i++)
             {
                 string command = String.Format("WRITEM 4 0x{0:x} {1} ", Registers[i, 0], Registers[i, 1]);
                 Exchange(Encoding.ASCII.GetBytes(command), "WRITEM OK");
             }
-            Upload(0x400000, main);
-            Upload(0x430000, wifi);
-            Upload(0x440000, btc);
+            Upload(0x400000, images[0]);
+            Upload(0x430000, images[1]);
+            Upload(0x440000, images[2]);
             Write(Encoding.ASCII.GetBytes("QUIT "));
         }
 
         public static Dongle Open(string path, string firmware)
         {
             var device = new Dongle(path);
-            if (!device.Bootloader) return device;
-            using (device) device.Boot(firmware);
+            if (!device.Bootloader)
+            {
+                device.allowRecovery = true;
+                return device;
+            }
+            using (device) device.StartFirmware(firmware);
             Console.WriteLine("Firmware transferred. Waiting for USB reconnect...");
             var timer = Stopwatch.StartNew();
             while (timer.ElapsedMilliseconds < 12000)

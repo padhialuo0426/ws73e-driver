@@ -1,5 +1,5 @@
---- a/ws73e-main.c
-+++ b/ws73e-main.c
+--- a/linux/driver/ws73e-main.c
++++ b/linux/driver/ws73e-main.c
 @@ -8,7 +8,12 @@
  #include <linux/module.h>
  #include <linux/poll.h>

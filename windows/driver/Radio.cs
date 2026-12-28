@@ -1,22 +1,34 @@
 // SPDX-License-Identifier: GPL-2.0-only
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 
 namespace WS73E
 {
+    // Distinct from a radio command timeout. Only an empty configuration
+    // exchange with a responsive BSP is eligible for firmware recovery.
+    internal sealed class ConfigurationStalledException : TimeoutException
+    {
+        internal ConfigurationStalledException(Exception cause)
+            : base("BSLE 2/2 missing after one retry (BSP ready=True, bulk IN packets=0).", cause) { }
+    }
+
     // One synchronous owner per USB interface. BLE uses H4, SLE uses DLI.
     public sealed partial class Dongle
     {
         const byte Ble = 7, Sle = 8, Platform = 9, Bsle = 10;
+        const byte HostWork = 14; // WS73 SDK hcc_cfg_comm.h: H2D_MSG_HOST_WORK
+        const byte BspReady = 31; // H2D_MSG_BSP_READY, reply bit 0 on interrupt IN
         readonly byte[] rxBuffer = new byte[20480];
         readonly byte[] smallTx = new byte[128];
         readonly byte[] descriptor = new byte[36];
         public long UsbPackets { get; private set; }
         public int InvalidPackets { get; private set; }
         public int PeakPending { get; private set; }
+        public int ConfigurationRetries { get; private set; }
         int sequence;
         int queue = -1;
         bool ready;
@@ -51,7 +63,16 @@ namespace WS73E
             if (queue != channel)
             {
                 queue = -1;
-                DescriptorOut(1, channel);
+                try { DescriptorOut(1, channel); }
+                catch (Win32Exception ex)
+                {
+                    // After a warm reset REV_0318 can survive with bulk OUT asleep.
+                    // Repeat only the initial platform queue selector, never data.
+                    if (ready || channel != Platform || ex.NativeErrorCode != 121) throw;
+                    Control(HostWork);
+                    System.Threading.Thread.Sleep(50);
+                    DescriptorOut(1, channel);
+                }
                 DescriptorOut(0, 0);
                 queue = channel;
             }
@@ -120,12 +141,6 @@ namespace WS73E
             pending.Clear();
         }
 
-        public void SetReadTimeout(int milliseconds)
-        {
-            if (milliseconds <= 0) throw new ArgumentOutOfRangeException("milliseconds");
-            Check(WinUsb_SetPipePolicy(usb, 0x81, 3, 4, ref milliseconds), "USB timeout");
-        }
-
         byte[] Wait(byte channel, Predicate<byte[]> matches, string label, int milliseconds)
         {
             var timer = Stopwatch.StartNew();
@@ -150,11 +165,60 @@ namespace WS73E
                  "BSLE " + tag + "/" + action, 2200);
         }
 
+        void ConfigureBsle(byte[] config)
+        {
+            long before = UsbPackets;
+            Send(Bsle, 0x50, config);
+            try { Ack(2, 2); return; }
+            catch (TimeoutException) { }
+
+            // Probe the independent interrupt path. BSP ready is diagnostic
+            // only: the radio still requires a real bulk configuration ACK.
+            bool bsp = false;
+            try
+            {
+                Control(BspReady);
+                byte[] reply = Read(0x83, 8);
+                bsp = reply.Length == 8 && (reply[0] & 1) != 0;
+            }
+            catch (TimeoutException) { }
+            catch (Win32Exception ex) { if (ex.NativeErrorCode != 121) throw; }
+
+            // Force a queue selection and aggregation reset. Only this fixed
+            // configuration is idempotent, never replay a radio command or ACL.
+            ConfigurationRetries++;
+            queue = -1;
+            Send(Bsle, 0x50, config);
+            try { Ack(2, 2); }
+            catch (TimeoutException ex)
+            {
+                queue = -1;
+                if (bsp && UsbPackets == before) throw new ConfigurationStalledException(ex);
+                throw new TimeoutException(String.Format(
+                    "BSLE 2/2 missing after one retry (BSP ready={0}, bulk IN packets={1}). " +
+                    "Controller not ready. If this persists, disconnect USB power and reconnect.",
+                    bsp, UsbPackets - before), ex);
+            }
+        }
+
         public void Start()
         {
             if (ready) return;
             if (Bootloader) throw new InvalidOperationException("Run boot first");
+            try { ConfigureRadio(); }
+            catch (ConfigurationStalledException)
+            {
+                if (!TryReopenAfterStall()) throw;
+                ConfigureRadio();
+                FirmwareRecovered = true;
+            }
+            ready = true;
+        }
+
+        void ConfigureRadio()
+        {
             try { Read(0x83, 8); } catch (TimeoutException) { }
+            queue = -1;
             var platform = new byte[28];
             new byte[] {0, 0, 4, 0, 0x15, 0xa2}.CopyTo(platform, 0);
             Send(Platform, 0x19, platform);
@@ -174,9 +238,7 @@ namespace WS73E
                 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1f,
             };
             prefix.CopyTo(config, 0);
-            Send(Bsle, 0x50, config);
-            Ack(2, 2);
-            ready = true;
+            ConfigureBsle(config);
         }
 
         public void Radio(bool sle, bool enable)
