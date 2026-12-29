@@ -32,3 +32,13 @@ $boot = New-ScheduledTaskTrigger -AtStartup
 $action = New-ScheduledTaskAction -Execute "$dir\Ws73eHotplug.exe" -WorkingDirectory $dir
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances Queue -ExecutionTimeLimit (New-TimeSpan -Minutes 1)
 Register-ScheduledTask -TaskPath '\' -TaskName $name -Description $description -Action $action -Trigger @($arrival, $boot) -Settings $settings -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
+
+$registered = Get-ScheduledTask -TaskPath '\' -TaskName $name
+$classes = @($registered.Triggers | Where-Object Enabled | ForEach-Object { $_.CimClass.CimClassName })
+if ($registered.State -eq 'Disabled' -or $registered.Actions.Count -ne 1 -or
+    $registered.Actions[0].Execute -ne "$dir\Ws73eHotplug.exe" -or
+    $registered.Actions[0].WorkingDirectory -ne $dir -or
+    $registered.Principal.UserId -notin 'SYSTEM','S-1-5-18','NT AUTHORITY\SYSTEM' -or
+    'MSFT_TaskBootTrigger' -notin $classes -or 'MSFT_TaskEventTrigger' -notin $classes) {
+    throw 'WS73E Hotplug registration did not pass verification.'
+}

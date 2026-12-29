@@ -1,20 +1,28 @@
 #Requires -RunAsAdministrator
 # SPDX-License-Identifier: GPL-2.0-only
-param([switch]$CheckOnly)
+param([switch]$CheckOnly, [switch]$Bundled)
 
 $ErrorActionPreference = 'Stop'
 if (![Environment]::Is64BitProcess) { throw 'Use 64-bit Windows PowerShell.' }
-$exe = "$PSScriptRoot\ws73e.exe"
 $helper = "$PSScriptRoot\Ws73eHotplug.exe"
-if (Test-Path -LiteralPath $exe) {
-    $firmware = $PSScriptRoot
+if (Test-Path -LiteralPath $helper) {
+    $bin = $firmware = $PSScriptRoot
 } else {
-    $exe = "$PSScriptRoot\..\bin\ws73e.exe"
+    if ($Bundled) { throw 'Missing bundled hotplug component.' }
+    $bin = "$PSScriptRoot\..\bin"
     $firmware = "$PSScriptRoot\..\..\firmware\ws73e"
 }
-if (!(Test-Path -LiteralPath $exe)) { throw 'Run build.cmd first.' }
-foreach ($file in @($exe, (Join-Path (Split-Path $exe) 'Ws73eUsb.dll'))) {
-    [void][Reflection.AssemblyName]::GetAssemblyName($file)
+$exe = if ($Bundled) { "$PSScriptRoot\..\cli\ws73e.exe" } else { "$bin\ws73e.exe" }
+if (!(Test-Path -LiteralPath $exe)) { throw 'Missing Rust CLI. Run build.cmd first.' }
+[void][Reflection.AssemblyName]::GetAssemblyName("$bin\Ws73eUsb.dll")
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -ne (Get-Content -LiteralPath "$exe.sha256" -Raw).Trim()) {
+    throw 'WS73E CLI checksum mismatch.'
+}
+$version = & $exe version --json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or !$version.ok -or $version.schema_version -ne 1 -or
+    $version.data.arch -ne 'x86_64' -or $version.data.platform -ne 'windows' -or
+    $version.data.version -ne '0.2.0') {
+    throw 'Expected WS73E CLI 0.2.0 for Windows x64.'
 }
 $sums = Join-Path $firmware 'SHA256SUMS'
 foreach ($name in 'ws73.bin', 'wifi_cali.bin', 'btc_cali.bin') {
@@ -71,7 +79,7 @@ if (Test-Path -LiteralPath $helper) {
     }
 } else {
     # Windows can treat the runtime revision as a new installation after QUIT.
-    $start = [System.Diagnostics.ProcessStartInfo]::new($exe, 'boot')
+    $start = [System.Diagnostics.ProcessStartInfo]::new($exe, 'boot --all')
     $start.UseShellExecute = $false
     $loader = [System.Diagnostics.Process]::Start($start)
     try {
@@ -92,5 +100,5 @@ $ready = @(Get-Ws73eDevices | Where-Object {
     $_.HardwareID -contains 'USB\VID_FFFF&PID_3733&REV_0318'
 })
 if ($ready.Count -ne $devices.Count) { throw 'Runtime device count changed. Check USB ownership.' }
-& $exe probe
-if ($LASTEXITCODE -ne 0) { throw 'WS73E controller probe failed.' }
+$probe = & $exe probe --all --no-boot --json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or !$probe.ok -or @($probe.data.results).Count -ne $ready.Count) { throw 'WS73E controller probe failed.' }

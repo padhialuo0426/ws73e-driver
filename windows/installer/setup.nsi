@@ -17,7 +17,7 @@ InstallDir "$PROGRAMFILES64\WS73E"
 ShowInstDetails show
 
 !define MUI_WELCOMEPAGE_TITLE "安装 WS73E USB 驱动"
-!define MUI_WELCOMEPAGE_TEXT "请插入 WS73E 模组，关闭正在使用它们的程序。$\r$\n$\r$\n安装程序将复制驱动库、命令行工具和固件，为未安装驱动的 WS73E 绑定 Windows 自带的 WinUSB，然后为已连接的模组重新加载修正版固件并检查 BLE 和星闪控制器。$\r$\n$\r$\n安装程序会注册“WS73E Hotplug”系统计划任务，在重插设备后自动恢复驱动和固件。"
+!define MUI_WELCOMEPAGE_TEXT "请插入 WS73E 模组，关闭正在使用它们的程序。$\r$\n$\r$\n安装程序将复制驱动库、命令行工具和固件，为未安装驱动的 WS73E 绑定 Windows 自带的 WinUSB，然后为已连接的模组重新加载修正版固件并检查 BLE 和星闪控制器。$\r$\n$\r$\n安装程序会注册“WS73E Hotplug”系统计划任务，在重插设备后自动恢复驱动和固件。$\r$\n$\r$\n新版命令行采用主设备在前、从设备在后的顺序。请更新旧脚本。"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 Var ResultText
@@ -75,6 +75,7 @@ Section
     SetOutPath "$INSTDIR"
     File "..\bin\Ws73eUsb.dll"
     File "..\bin\ws73e.exe"
+    File "..\bin\ws73e.exe.sha256"
     File "..\bin\Ws73eHotplug.exe"
     File "install.ps1"
     File "hotplug.ps1"
@@ -134,6 +135,7 @@ Section "Uninstall"
     Delete "$INSTDIR\hotplug.ps1"
     Delete "$INSTDIR\Ws73eUsb.dll"
     Delete "$INSTDIR\ws73e.exe"
+    Delete "$INSTDIR\ws73e.exe.sha256"
     Delete "$INSTDIR\Ws73eHotplug.exe"
     Delete "$INSTDIR\install.ps1"
     Delete "$INSTDIR\Bind.cs"

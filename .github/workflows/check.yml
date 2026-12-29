@@ -1,0 +1,74 @@
+name: Driver checks
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  driver:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Check repository and firmware
+        run: python tools/check.py
+      - name: Prepare Rust
+        run: rustup component add rustfmt clippy
+      - name: Format
+        run: cargo fmt --manifest-path cli-tool/Cargo.toml --check
+      - name: Lint
+        run: cargo clippy --locked --manifest-path cli-tool/Cargo.toml --all-targets -- -D warnings
+      - name: Test CLI without hardware
+        run: cargo test --locked --manifest-path cli-tool/Cargo.toml
+      - name: Build native CLI
+        if: runner.os != 'Windows'
+        run: cargo build --release --locked --manifest-path cli-tool/Cargo.toml
+      - name: Check PowerShell, build Windows components and run mock tests
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          Get-ChildItem windows/installer/*.ps1 | ForEach-Object {
+            $issues = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$issues)
+            if ($issues) { throw $issues[0] }
+          }
+          .\windows\tests\configuration.cmd
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\windows\build.cmd
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\windows\bin\ws73e.exe version --json
+      - name: Check optional Linux kernel transport
+        if: runner.os == 'Linux'
+        run: |
+          cargo clippy --manifest-path cli-tool/Cargo.toml --locked --all-targets --no-default-features --features linux-kernel -- -D warnings
+          cargo test --manifest-path cli-tool/Cargo.toml --locked --no-default-features --features linux-kernel
+      - name: Check Linux scripts and 5.10 patch
+        if: runner.os == 'Linux'
+        run: |
+          if command -v udevadm >/dev/null && [ "$(udevadm --version)" -ge 254 ]; then
+            udevadm verify linux/udev/70-ws73e.rules
+          fi
+          git apply --check linux/patches/ws73e-linux-5.10.patch
+          for script in linux/driver/*.sh linux/tests/*.sh; do bash -n "$script"; done
+      - name: Rebuild CLI from the source archive
+        if: runner.os == 'Linux'
+        run: |
+          python3 tools/package-source.py
+          python3 tools/package-source.py --linux-kernel
+          unzip -tq dist/ws73e-linux-kernel-*-source.zip
+          unzip -q dist/ws73e-driver-*-source.zip -d "$RUNNER_TEMP/driver"
+          cd "$RUNNER_TEMP"/driver/ws73e-driver-*
+          python3 tools/check.py
+          cargo build --offline --locked --manifest-path cli-tool/Cargo.toml
+          cli-tool/target/debug/ws73e list --json
+          cli-tool/target/debug/ws73e version --json | jq -e '.data.transport == "nusb"'
+          cargo build --offline --locked --manifest-path cli-tool/Cargo.toml --no-default-features --features linux-kernel
+          cli-tool/target/debug/ws73e version --json | jq -e '.data.transport == "ws73e.ko"'

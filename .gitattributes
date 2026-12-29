@@ -1,0 +1,4 @@
+# Keep shell scripts, firmware manifests and source archives portable.
+* text=auto eol=lf
+*.bin binary
+*.patch text eol=lf

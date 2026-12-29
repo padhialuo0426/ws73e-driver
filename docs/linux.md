@@ -1,110 +1,69 @@
-# WS73E Linux 内核驱动
+# Linux 默认使用 nusb
 
-以下命令均从[仓库根目录](../)执行。驱动源码、Makefile 和 DKMS 配置位于 [linux/driver/](../linux/driver/)。
+Windows、macOS 和 Linux 的 CLI 与 Rust Bridge 共用 nusb。Linux 默认用 usbfs 访问 `/dev/bus/usb/BBB/DDD`，程序内嵌 RAM 固件和两份校准数据。日常收发无需安装 libusb、DKMS、内核头文件或单独复制固件。
 
-每插入一块模组，Linux 驱动就注册一个蓝牙控制器 `hciX` 和一个星闪字符设备 `/dev/hwsleN`。拔出时只注销对应模组。两套编号独立分配，可以通过同一 USB 接口下的 sysfs 节点确认对应关系。
-
-## 内核兼容性
-
-| 已验证的平台 | 内核 | 源码准备 |
+| 用途 | 选择 | `ws73e version --json` 的 `data.transport` |
 | --- | --- | --- |
-| Arch Linux x86_64 | `7.3.6-arch1-1` | 直接构建 |
-| 树莓派 4B，ARM64 | `6.18.50+rpt-rpi-v8` | 直接构建 |
-| 香橙派 AI Pro，ARM64 | `5.10.0+` | 先应用 [5.10 补丁](../linux/patches/ws73e-linux-5.10.patch) |
+| Debugger、命令行自检、BLE / SLE 收发、USB 透传 | 默认构建 | `nusb` |
+| BlueZ、系统 HCI 适配器、`/dev/hwsleN` | [可选内核组件](linux-kernel.md)及其配套 CLI | `ws73e.ko` |
 
-在目标系统上安装 DKMS、编译工具和与目标内核匹配的头文件。Arch 使用 `linux` 内核时可执行 `sudo pacman -S --needed dkms base-devel linux-headers bluez-utils usbutils`。其他内核使用各自的头文件包。
+## 安装或构建
 
-仅在上表的 AI Pro 旧内核上，从干净的仓库根目录执行以下步骤，适配头文件及蓝牙 HCI 接口。其他厂商内核的适配情况取决于其回移补丁。
-
-```sh
-git apply --check linux/patches/ws73e-linux-5.10.patch && git apply linux/patches/ws73e-linux-5.10.patch
-```
-
-## 安装 WS73E 固件
-
-默认使用[USB 接收恢复修正版](usb-rx-experiment.md)，基于 WS73 Linux SDK 1.10.113，两个校准文件保持原样。新版已在 Windows 实测，尚未在 Linux 设备上复测。克隆仓库后，可离线校验并安装。在仓库根目录执行以下命令，校验全部通过后才会安装：
+已有对应架构的默认可执行文件时直接运行 `./ws73e version --json`。从完整仓库构建时在根目录执行以下命令。普通用户运行即可。
 
 ```sh
-(
-    set -eu
-    cd firmware/ws73e
-    sha256sum -c SHA256SUMS
-    sudo install -d /lib/firmware/ws73e
-    sudo install -m644 ws73.bin wifi_cali.bin btc_cali.bin /lib/firmware/ws73e/
-)
+cargo build --manifest-path cli-tool/Cargo.toml --release --locked
+tool=./cli-tool/target/release/ws73e
+"$tool" version --json
+"$tool" list
+"$tool" doctor
 ```
 
-| 固件文件 | SHA-256 |
-| --- | --- |
-| [ws73.bin](../firmware/ws73e/ws73.bin) | `843464db4e438606f3a9ad263021a66ab53eeb14381b093d9126a59105d6bc95` |
-| [wifi_cali.bin](../firmware/ws73e/wifi_cali.bin) | `c22a77c7323bea46ed8e6c10f105a3a4f3168a40888b3361324aeee3fcab73b4` |
-| [btc_cali.bin](../firmware/ws73e/btc_cali.bin) | `93a2d1a944a762c47ac11932f3dc32dc3cf77959cc5e0e2038cc97b027e8cb0c` |
+`list` 可用于只读枚举，能列出设备不一定代表有权限打开。`doctor` 会尝试申请并立即释放接口，核对内嵌文件，既不复位也不上传。需要固定目标时从 `list --json` 复制 `serial:` 或 `port:` 选择器并加引号。
 
-### 回退到原厂固件
+## 普通用户 USB 权限
 
-仓库中的[原厂备份](../firmware/factory/ws73e/)含三份文件及独立校验清单。回退时，将上面安装命令的工作目录换为 `firmware/factory/ws73e`。也可从安信可下载 SDK，使用[原厂校验清单](../firmware/factory/ws73e/SHA256SUMS)校验后安装。以下命令会安装原厂版本。
+已能执行 `doctor` 和 `probe` 的用户可跳过这一步。对于使用 systemd-logind 的本地桌面，[可选规则](../linux/udev/70-ws73e.rules)仅为 `ffff:3733` 的 `0100` 和 `0318` 两个阶段添加 `uaccess`。不创建后台进程，不运行程序，不授予全体用户写权限。安装前确认同名文件不是自己维护的规则。
 
 ```sh
-(
-    set -eu
-    sums="$PWD/firmware/factory/ws73e/SHA256SUMS"
-    sdk=ws73_sdk_linux_WS73_1.10.113.tar.gz
-    if [ ! -f "$sdk" ]; then
-        curl -fL -o "$sdk" "https://aithinker-static.oss-cn-shenzhen.aliyuncs.com/docs/Public%20Document%20Center/NearLink/ai-ws1/Support/$sdk"
-    fi
-    echo "39431718b3ab77cc26ca553acca401b97f71b47ea7c3417ebed19899f979a6d1  $sdk" | sha256sum -c -
-    tmp=$(mktemp -d)
-    trap 'rm -rf -- "$tmp"' EXIT
-    tar -xzf "$sdk" -C "$tmp" firmware/e/ws73.bin firmware/e/wifi_cali.bin firmware/e/btc_cali.bin
-    (cd "$tmp/firmware/e" && sha256sum -c "$sums")
-    sudo install -d /lib/firmware/ws73e
-    sudo install -m644 "$tmp"/firmware/e/*.bin /lib/firmware/ws73e/
-)
+sudo install -D -m 0644 linux/udev/70-ws73e.rules /etc/udev/rules.d/70-ws73e.rules
+sudo udevadm control --reload-rules
 ```
 
-## 通过 DKMS 安装驱动
+重新插入目标设备，再用普通用户执行 `"$tool" doctor`。需要排查时可用 `lsusb -d ffff:3733` 获取总线及设备号，检查对应 USB 节点的读写权限。切换到运行态时设备号可能改变。规则匹配细节见 [udev 文档](https://www.freedesktop.org/software/systemd/man/latest/udev.html)和 [systemd 座席规则](https://github.com/systemd/systemd/blob/main/rules.d/73-seat-late.rules.in)。
 
-首次安装时，从已为目标内核准备好的仓库根目录执行：
+SSH、容器和虚拟机可能没有活动的本地桌面会话。需要由管理员为指定用户或受控组授予目标 USB 节点读写权限，容器还需允许该设备。不要修改整个 USB 目录的权限。OrbStack 示例见[虚拟机透传](virtualization.md)。
+
+## 典型操作与恢复
 
 ```sh
-(
-    set -eu
-    cd linux/driver
-    version=1.10.113_9
-    sudo install -d "/usr/src/ws73e-$version"
-    sudo install -m644 Makefile build.sh dkms.conf ws73e.h ws73e-main.c ws73e-boot.c "/usr/src/ws73e-$version/"
-    sudo dkms add -m ws73e -v "$version"
-    sudo dkms install -m ws73e -v "$version" -k "$(uname -r)"
-    sudo modprobe ws73e
-    dkms status -m ws73e
-)
+"$tool" boot 0
+"$tool" list
+"$tool" probe 0
+"$tool" scan sle 0 --duration 6
 ```
 
-启用了强制模块签名的内核需要信任 DKMS 使用的签名密钥。仅编译模块时，在仓库根目录执行 `make -C "/lib/modules/$(uname -r)/build" M="$PWD/linux/driver" modules`，输出文件为 `linux/driver/ws73e.ko`。
+1. 核实设备编号。`boot` 仅在 ROM 阶段上传，运行态不重复下载。切换时等待原端口和序列号，Linux 还为 udev 权限生效留出短暂重试时间。
+2. `probe` 会复位无线控制器，执行前请退出占用同一模组的程序。`watch --jsonl` 只监视变化。普通通信命令可按需加载固件，禁止上传用 `--no-boot`。
+3. 使用新版 Debugger 时，空闲的 `ws73e bridge` 会检测新插入的 ROM 模组并尝试自动加载。失败时检查权限、设备归属和端口，再手动刷新。关闭程序后没有后台加载服务。
+4. 仅在初始化异常且确认目标后使用 `"$tool" reset 0 --firmware --timeout 20`。它会中断该模组的 USB 会话，要求设备处于运行态并有可核实的序列号。恢复后再次枚举和自检。不会重连旧会话或重发消息。
 
-插入模组后，可用 `lsusb -d ffff:3733` 查看 USB 枚举，用 `bluetoothctl list` 查看蓝牙控制器。以下命令按 USB 接口列出对应的 BLE 和 SLE 设备名：
+## 从旧内核版切换
+
+如果 `list --json` 中 `driver` 为 `kernel-bound`，接口已有驱动或其他程序占用。先关闭对应会话。查看 `lsusb -t` 或对应接口的 sysfs 驱动符号链接；不要按编号猜测归属。默认程序不会强制解绑或自动切换后端。
+
+- 若仍需系统蓝牙或星闪字符设备，保留模块并改用[内核后端](linux-kernel.md#可选的配套-cli)。
+- 若已确定绑定的是 `ws73e` 且所有相关设备均已停止使用，可先拔下 WS73E，再执行 `sudo modprobe -r ws73e`。单次卸载不能阻止下次插入自动加载。永久切换请按[移除说明](linux-kernel.md#升级与移除)处理自己安装的 DKMS 版本。
+- 其他驱动占用时先确认其用途。请勿为切换 WS73E 而整体卸载系统蓝牙驱动。
+
+## 移除
+
+退出会话后删除自己放置的可执行文件即可。若安装了上面的规则，确认文件仍与仓库版本一致后执行下列命令，随后重新插入设备。
 
 ```sh
-for iface in /sys/bus/usb/drivers/ws73e/*:1.0; do
-    [ -d "$iface" ] || continue
-    printf '%s\n' "${iface##*/}"
-    ls -1 "$iface/bluetooth" "$iface/misc"
-done
+cmp linux/udev/70-ws73e.rules /etc/udev/rules.d/70-ws73e.rules &&
+    sudo rm /etc/udev/rules.d/70-ws73e.rules &&
+    sudo udevadm control --reload-rules
 ```
 
-## 硬件测试
-
-测试脚本位于 [linux/tests/](../linux/tests/)。从仓库根目录执行：
-
-| 设备条件 | 命令 | 检查内容 |
-| --- | --- | --- |
-| 至少两块 WS73E | `sudo bash linux/tests/test-dynamic.sh` | 识别每块的 HCI 和 SLE 接口，按相邻两块分组测试空口广播和扫描 |
-| 四块 WS73E | `sudo bash linux/tests/test-ws73e-connected-matrix.sh` | 遍历六种配对，分别建立 BLE GATT 和星闪 SSAP 连接，校验双向应用数据 |
-| 至少四块 WS73E | `sudo python3 -u linux/tests/test-dynamic-hotplug.py` | 按提示拔出并重新插入一块，检查设备节点、已打开的描述符以及其余模组的通信 |
-
-四棒连接测试的成功标记为 `MATRIX_EXIT SSAP=0 GATT=0`。要保留日志，可把标准输出和错误输出一起写入本地 `logs/` 目录：
-
-```sh
-mkdir -p logs
-sudo bash linux/tests/test-ws73e-connected-matrix.sh >"logs/matrix-$(date +%Y%m%d-%H%M%S).log" 2>&1
-```
+用户态版不安装内核模块，也不会删除其他工具使用的固件文件。

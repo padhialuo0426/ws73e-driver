@@ -25,3 +25,7 @@ modules.order
 /rpi4b-6.18.50/
 /test/legacy-local/
 /linux/tests/legacy-local/
+
+# Local source bundles and Finder metadata
+/dist/
+.DS_Store
